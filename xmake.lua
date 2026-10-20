@@ -9,6 +9,7 @@ option("target_type")
 option_end()
 
 add_repositories("liteldev-repo https://github.com/LiteLDev/xmake-repo.git")
+add_repositories("miracleforest-repo https://github.com/MiracleForest/xmake-repo.git")
 
 add_requires("levilamina 26.51.*", { configs = { target_type = get_config("target_type") } })
 

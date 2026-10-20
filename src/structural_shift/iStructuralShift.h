@@ -33,6 +33,7 @@ public:
     ll::Expected<>        exportStructural(std::string_view name);
     ll::Expected<>        removeStructural(std::string_view name);
     void                  updateCommandEnum();
+    void                  requestCommandEnumUpdate() noexcept;
     void                  registerCommand();
 
     static ll::SmallDenseSet<std::string> getAllStructuralNames(Level& level);
@@ -55,6 +56,7 @@ public:
 private:
     ll::mod::NativeMod&                       mSelf;
     ll::SmallDenseSet<ll::event::ListenerPtr> mListeners;
+    std::atomic_bool                          mCommandEnumUpdatePending{false};
 };
 
 } // namespace mif::structural_shift

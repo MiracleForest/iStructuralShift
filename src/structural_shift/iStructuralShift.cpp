@@ -7,6 +7,7 @@
 #include <ll/api/event/command/ServerCommandRegisterEvent.h>
 #include <ll/api/event/server/ServerStartedEvent.h>
 #include <ll/api/event/server/ServerStoppingEvent.h>
+#include <ll/api/event/world/ServerLevelTickEvent.h>
 #include <ll/api/i18n/I18n.h>
 #include <ll/api/io/FileUtils.h>
 #include <ll/api/memory/Hook.h>
@@ -20,13 +21,13 @@
 #include <mc/server/commands/CommandOutput.h>
 #include <mc/server/commands/CommandOutputParameter.h>
 #include <mc/server/commands/standard/StructureCommand.h>
+#include <mc/world/Minecraft.h>
 #include <mc/world/level/BlockPos.h>
 #include <mc/world/level/Level.h>
 #include <mc/world/level/dimension/DimensionHeightRange.h>
 #include <mc/world/level/levelgen/structure/StructureManager.h>
 #include <mc/world/level/levelgen/structure/StructureTemplate.h>
 #include <mc/world/level/storage/DBStorage.h>
-
 
 namespace mif::structural_shift {
 
@@ -44,15 +45,19 @@ bool iStructuralShift::load() {
         result.error().log(getSelf().getLogger());
     }
     auto& eventBus = ll::event::EventBus::getInstance();
-    mListeners.insert(eventBus.emplaceListener<ll::event::ServerCommandRegisterEvent>([&](auto&) {
+    mListeners.insert(eventBus.emplaceListener<ll::event::ServerCommandRegisterEvent>([this](auto&) {
         updateCommandEnum();
         registerCommand();
     }));
-    mListeners.insert(eventBus.emplaceListener<ll::event::ServerStoppingEvent>([&](auto&) {
+    mListeners.insert(eventBus.emplaceListener<ll::event::ServerStoppingEvent>([this](auto&) {
+        mCommandEnumUpdatePending.store(false, std::memory_order_release);
         ll::memory::HookRegistrar<SaveStructureHook, DeleteStructureHook, GetOrCreateStructureHook>::unhook();
     }));
-    mListeners.insert(eventBus.emplaceListener<ll::event::ServerStartedEvent>([&](auto&) {
+    mListeners.insert(eventBus.emplaceListener<ll::event::ServerStartedEvent>([](auto&) {
         ll::memory::HookRegistrar<SaveStructureHook, DeleteStructureHook, GetOrCreateStructureHook>::hook();
+    }));
+    mListeners.insert(eventBus.emplaceListener<ll::event::ServerLevelTickEvent>([this](auto&) {
+        if (mCommandEnumUpdatePending.exchange(false, std::memory_order_acq_rel)) updateCommandEnum();
     }));
     return true;
 }
@@ -359,7 +364,7 @@ ll::Expected<> iStructuralShift::removeStructural(std::string_view name) try {
 }
 
 void iStructuralShift::updateCommandEnum() try {
-    auto level = ll::service::getLevel();
+    auto level = ll::service::getMinecraft(false).transform(&Minecraft::getLevel);
     if (!level) return;
     auto& registrar = ll::command::CommandRegistrar::getInstance(false);
     for (auto enumName : {"structural_shift_export", "structural_shift_import"}) {
@@ -390,6 +395,10 @@ void iStructuralShift::updateCommandEnum() try {
     ll::error_utils::printCurrentException(getSelf().getLogger());
 }
 
+void iStructuralShift::requestCommandEnumUpdate() noexcept {
+    mCommandEnumUpdatePending.store(true, std::memory_order_release);
+}
+
 ll::SmallDenseSet<std::string> iStructuralShift::getAllStructuralNames(Level& level) {
     auto&                          stroage = static_cast<DBStorage&>(level.getLevelStorage());
     ll::SmallDenseSet<std::string> values;
@@ -415,7 +424,7 @@ LL_TYPE_INSTANCE_HOOK(
     LevelStorage&            levelStorage
 ) {
     origin(structureTemplate, levelStorage);
-    getInstance().updateCommandEnum();
+    getInstance().requestCommandEnumUpdate();
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -427,7 +436,7 @@ LL_TYPE_INSTANCE_HOOK(
     std::string const& structureName
 ) {
     auto& result = origin(structureName);
-    getInstance().updateCommandEnum();
+    if (structureName.starts_with("mystructure:")) getInstance().requestCommandEnumUpdate();
     return result;
 }
 
@@ -441,7 +450,7 @@ LL_TYPE_INSTANCE_HOOK(
     LevelStorage&      levelStorage
 ) {
     auto result = origin(structureName, levelStorage);
-    if (result == StructureDeleteResult::Success) getInstance().updateCommandEnum();
+    if (result == StructureDeleteResult::Success) getInstance().requestCommandEnumUpdate();
     return result;
 }
 
